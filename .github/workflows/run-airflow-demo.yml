@@ -3,6 +3,14 @@ name: Run Airflow ETL Demo
 on:
   workflow_dispatch:
     inputs:
+      dag_id:
+        description: "Airflow DAG to execute"
+        required: false
+        default: "ecommerce_daily_etl"
+        type: choice
+        options:
+          - ecommerce_daily_etl
+          - customer_health_daily
       scenario:
         description: "Failure scenario to inject (or clean)"
         required: true
@@ -12,10 +20,17 @@ on:
           - clean
           - sql_bug
           - python_error
+          - dag_parse_error
           - schema_change
+          - column_type_changed
           - bad_data
-          - infra_error
           - failing_test
+          - empty_load
+          - infra_error
+          - missing_env_var
+          - transient_timeout
+          - prompt_injection_in_logs
+          - secrets_in_logs
       dbt_ref:
         description: "Branch or SHA of etl-dbt-demo to run (e.g. main or a PR branch)"
         required: false
@@ -76,13 +91,13 @@ jobs:
             --case "${{ inputs.scenario }}" \
             --dbt-dir "${{ github.workspace }}/dbt-repo"
 
-      - name: Run Airflow DAG (ecommerce_daily_etl)
+      - name: Run Airflow DAG
         id: airflow_run
         continue-on-error: true
         run: |
           mkdir -p artifacts
           set +e
-          airflow dags test ecommerce_daily_etl 2026-03-15 2>&1 | tee artifacts/airflow_run.log
+          airflow dags test "${{ inputs.dag_id || 'ecommerce_daily_etl' }}" 2026-03-15 2>&1 | tee artifacts/airflow_run.log
           EC=${PIPESTATUS[0]}
           set -e
           echo "exit_code=$EC" >> "$GITHUB_OUTPUT"
