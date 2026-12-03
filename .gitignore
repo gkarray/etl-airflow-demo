@@ -1,0 +1,5 @@
+.airflow_home/
+artifacts/
+data/
+__pycache__/
+.env

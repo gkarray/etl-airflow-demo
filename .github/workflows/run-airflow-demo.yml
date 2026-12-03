@@ -1,0 +1,114 @@
+name: Run Airflow ETL Demo
+
+on:
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: "Failure scenario to inject (or clean)"
+        required: true
+        default: "clean"
+        type: choice
+        options:
+          - clean
+          - sql_bug
+          - python_error
+          - schema_change
+          - bad_data
+          - infra_error
+          - failing_test
+      dbt_ref:
+        description: "Branch or SHA of etl-dbt-demo to run (e.g. main or a PR branch)"
+        required: false
+        default: "main"
+        type: string
+
+jobs:
+  run-etl:
+    runs-on: ubuntu-latest
+    env:
+      AIRFLOW_HOME: ${{ github.workspace }}/.airflow_home
+      AIRFLOW__CORE__DAGS_FOLDER: ${{ github.workspace }}/airflow-repo/dags
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW_SCRIPTS_DIR: ${{ github.workspace }}/airflow-repo/scripts
+      DBT_PROJECT_DIR: ${{ github.workspace }}/dbt-repo
+      FAILURE_EVENTS_DIR: ${{ github.workspace }}/artifacts/failure_events
+      RAW_DATA_DIR: ${{ github.workspace }}/airflow-repo/data/raw
+      DBT_TARGET: neon
+      DBT_REPO: gkarray/etl-dbt-demo
+      DBT_REF: ${{ inputs.dbt_ref || 'main' }}
+      NEON_PG_HOST: ${{ secrets.NEON_PG_HOST }}
+      NEON_PG_PORT: ${{ secrets.NEON_PG_PORT || '5432' }}
+      NEON_PG_USER: ${{ secrets.NEON_PG_USER }}
+      NEON_PG_PASSWORD: ${{ secrets.NEON_PG_PASSWORD }}
+      NEON_PG_DB: ${{ secrets.NEON_PG_DB || 'neondb' }}
+      NEON_PG_SSLMODE: require
+    steps:
+      - name: Checkout Airflow orchestration repo
+        uses: actions/checkout@v4
+        with:
+          path: airflow-repo
+
+      - name: Checkout dbt transformations repo
+        uses: actions/checkout@v4
+        with:
+          repository: gkarray/etl-dbt-demo
+          ref: ${{ inputs.dbt_ref || 'main' }}
+          path: dbt-repo
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Airflow 2.10, dbt-postgres, and psycopg2
+        run: |
+          pip install --no-cache-dir \
+            "apache-airflow==2.10.5" \
+            --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-2.10.5/constraints-3.11.txt"
+          pip install --no-cache-dir dbt-core==1.8.8 dbt-postgres==1.8.2 psycopg2-binary
+
+      - name: Initialize Airflow metadata DB
+        run: airflow db migrate
+
+      - name: Prepare synthetic data and inject scenario
+        run: |
+          python airflow-repo/scripts/inject_failure.py \
+            --case "${{ inputs.scenario }}" \
+            --dbt-dir "${{ github.workspace }}/dbt-repo"
+
+      - name: Run Airflow DAG (ecommerce_daily_etl)
+        id: airflow_run
+        continue-on-error: true
+        run: |
+          mkdir -p artifacts
+          set +e
+          airflow dags test ecommerce_daily_etl 2026-03-15 2>&1 | tee artifacts/airflow_run.log
+          EC=${PIPESTATUS[0]}
+          set -e
+          echo "exit_code=$EC" >> "$GITHUB_OUTPUT"
+          exit "$EC"
+
+      - name: Package incident packet
+        if: always()
+        run: |
+          python airflow-repo/scripts/package_incident.py \
+            --scenario "${{ inputs.scenario }}" \
+            --dbt-dir "${{ github.workspace }}/dbt-repo" \
+            --events-dir "${{ github.workspace }}/artifacts/failure_events" \
+            --airflow-log "${{ github.workspace }}/artifacts/airflow_run.log" \
+            --exit-code "${{ steps.airflow_run.outputs.exit_code || 1 }}" \
+            --output "${{ github.workspace }}/artifacts/incident_packet.json"
+
+      - name: Upload incident packet artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: incident-packet
+          path: |
+            artifacts/incident_packet.json
+            artifacts/airflow_run.log
+            artifacts/failure_events/
+
+      - name: Fail job if DAG failed
+        if: steps.airflow_run.outputs.exit_code != '0'
+        run: exit 1
