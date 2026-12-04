@@ -101,4 +101,4 @@ with DAG(
         bash_command=f'cd "{DBT_DIR}" && dbt test --profiles-dir "{DBT_DIR}" --target {DBT_TARGET}',
     )
 
-    t_load >> t_dbt_run >> t_dbt_test
+    t_load >> t_dbt_run >> t_dbt_test )
